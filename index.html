@@ -46,7 +46,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v4</span></h1>
+  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v5</span></h1>
   <span id="status" class="pill">Not connected</span>
 </header>
 
@@ -127,6 +127,7 @@
       <div class="row"><button id="btnCopy" class="secondary">Copy log</button><button id="btnClearLog" class="secondary">Clear log</button></div>
       <div class="row"><button id="btnProbe" class="secondary">Probe dongle</button></div>
       <label class="chk"><input type="checkbox" id="autoAck" checked> Auto-answer the dongle's hello (0x2001 → 0x1001)</label>
+      <label class="chk">Reply number: <select id="ackStyle"><option value="echo">A: echo dongle's number</option><option value="time">B: current time</option><option value="zero">C: zeros</option></select></label>
       <p class="note">Send a SinoCastel frame: type in hex, then payload hex, e.g. <code>1001 87180000 FFFFFFFFFFFFFFFF</code></p>
       <div class="row"><button id="btnSendCastel" class="secondary">Send as Castel frame</button></div>
     </div>
@@ -373,10 +374,16 @@ function castelFrame(f, crcOk) {
   $('castelKv').innerHTML = kv.map(([k, v]) => `<div>${esc(k)}</div><div>${esc(v)}</div>`).join('');
   if (type === 0x2001 && f[0] === 0x24 && $('autoAck').checked) {
     // Login reply seen in the wild: "@@" len id 0x1001 + first 4 payload bytes + 8 x FF
-    const p = new Uint8Array(12); p.set(payload.subarray(0, 4), 0); p.fill(0xff, 4);
+    const p = new Uint8Array(12); p.fill(0xff, 4);
+    const st = $('ackStyle').value;
+    if (st === 'echo') p.set(payload.subarray(0, 4), 0);
+    else if (st === 'time') { const t = Math.floor(Date.now() / 1000); p[0] = t & 255; p[1] = t >> 8 & 255; p[2] = t >> 16 & 255; p[3] = t >>> 24; }
+    log('sys', 'Reply style ' + st);
     castelSend(0x1001, p, 'hello reply');
   }
 }
+const _as = localStorage.getItem('ackStyle'); if (_as) $('ackStyle').value = _as;
+$('ackStyle').addEventListener('change', () => localStorage.setItem('ackStyle', $('ackStyle').value));
 $('btnSendCastel').addEventListener('click', () => {
   const parts = $('rawCmd').value.trim().split(/\s+/); const t = parseInt(parts.shift() || '', 16);
   const h = parts.join('').replace(/[^0-9a-f]/gi, '');
