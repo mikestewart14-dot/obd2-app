@@ -46,7 +46,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v2</span></h1>
+  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v3</span></h1>
   <span id="status" class="pill">Not connected</span>
 </header>
 
@@ -143,9 +143,11 @@
 'use strict';
 // ---------- BLE constants ----------
 // Common BLE serial services used by OBD2 dongles. FFF0 is what IDD-212B advertises.
-const SERVICES = [0xfff0, 0xffe0, 0x18f0, 0xfee7, 0xffb0, 0xae30,
+const full16 = x => '0000' + x.toString(16).padStart(4, '0') + '-0000-1000-8000-00805f9b34fb';
+const SERVICES = [0xfff0, 0xffe0, 0x18f0, 0xfee7, 0xffb0, 0xae30].map(full16).concat([
   'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '0000ffe5-0000-1000-8000-00805f9b34fb',
-  '49535343-fe7d-4ae5-8fa9-9fafd205e455', '6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455', '6e400001-b5a3-f393-e0a9-e50e24dcca9e']);
+function errText(e) { if (e == null) return 'no details (' + e + ')'; if (typeof e === 'string') return e; let m = (e.name || 'Error') + ': ' + (e.message || ''); if (!e.message) { try { m += JSON.stringify(e) || String(e); } catch (_) { m += String(e); } } return m; }
 
 const $ = id => document.getElementById(id);
 let device = null, writeChar = null, notifyChars = [], writeNoResp = false;
@@ -181,10 +183,24 @@ async function connect(any) {
   showErr('');
   if (!navigator.bluetooth) { setStatus('No Bluetooth', 'bad'); showErr('This browser has no Bluetooth. Open the page in Bluefy.'); return; }
   try {
-    const opts = any ? { acceptAllDevices: true, optionalServices: SERVICES }
-      : { filters: [{ namePrefix: 'IDD' }, { namePrefix: 'OBD' }, { namePrefix: 'V-LINK' }, { namePrefix: 'IOS-Vlink' }, { namePrefix: 'Vgate' }, { namePrefix: 'vLinker' }], optionalServices: SERVICES };
-    log('sys', 'Step 1: opening device picker (' + (any ? 'all devices' : 'OBD names') + ')');
-    device = await navigator.bluetooth.requestDevice(opts);
+    const attempts = any ? [
+        ['all devices', { acceptAllDevices: true, optionalServices: SERVICES }],
+        ['all devices, FFF0 only', { acceptAllDevices: true, optionalServices: [full16(0xfff0)] }],
+        ['all devices, no services', { acceptAllDevices: true }],
+      ] : [
+        ['OBD names', { filters: [{ namePrefix: 'IDD' }, { namePrefix: 'OBD' }, { namePrefix: 'V-LINK' }, { namePrefix: 'IOS-Vlink' }, { namePrefix: 'Vgate' }, { namePrefix: 'vLinker' }], optionalServices: SERVICES }],
+        ['FFF0 service', { filters: [{ services: [full16(0xfff0)] }], optionalServices: SERVICES }],
+        ['name IDD only', { filters: [{ namePrefix: 'IDD' }], optionalServices: [full16(0xfff0)] }],
+        ['all devices', { acceptAllDevices: true, optionalServices: [full16(0xfff0)] }],
+      ];
+    log('sys', 'Browser: ' + navigator.userAgent.slice(-60));
+    device = null; let pickErr = null;
+    for (const [label, opts] of attempts) {
+      log('sys', 'Step 1: opening device picker (' + label + ')');
+      try { device = await navigator.bluetooth.requestDevice(opts); break; }
+      catch (e) { pickErr = e; log('err', '  picker refused: ' + errText(e)); if (e && e.name === 'NotFoundError') throw e; }
+    }
+    if (!device) throw pickErr || new Error('Picker failed');
     log('sys', 'Step 2: picked "' + (device.name || '(no name)') + '"');
     device.addEventListener('gattserverdisconnected', onDisconnected);
     setStatus('Connecting…', 'warn');
@@ -193,7 +209,7 @@ async function connect(any) {
       try {
         log('sys', 'Step 3: Bluetooth connect, try ' + attempt + ' of 3');
         server = await withTimeout(device.gatt.connect(), 12000, 'Bluetooth connect');
-      } catch (e) { lastErr = e; log('err', '  ' + e.name + ': ' + e.message); try { device.gatt.disconnect(); } catch (_) {} await new Promise(r => setTimeout(r, 1200)); }
+      } catch (e) { lastErr = e; log('err', '  ' + errText(e)); try { device.gatt.disconnect(); } catch (_) {} await new Promise(r => setTimeout(r, 1200)); }
     }
     if (!server) throw lastErr || new Error('Could not connect');
     log('sys', 'Step 4: connected, looking for the serial service');
@@ -204,9 +220,9 @@ async function connect(any) {
     log('sys', 'Step 5: talking to the adapter');
     await initAdapter();
   } catch (e) {
-    log('err', 'Connect failed: ' + e.name + ': ' + e.message);
-    if (e.name === 'NotFoundError') { setStatus('Not connected'); showErr('No device chosen. If IDD-212B was not in the list, tap "Show all Bluetooth devices".'); }
-    else { setStatus('Connect failed', 'bad'); showErr('Stopped: ' + e.message); }
+    log('err', 'Connect failed: ' + errText(e));
+    if (e && e.name === 'NotFoundError') { setStatus('Not connected'); showErr('No device chosen. If IDD-212B was not in the list, tap "Show all Bluetooth devices".'); }
+    else { setStatus('Connect failed', 'bad'); showErr('Stopped: ' + errText(e)); }
   }
 }
 
