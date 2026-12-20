@@ -46,7 +46,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD2 Reader</h1>
+  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v2</span></h1>
   <span id="status" class="pill">Not connected</span>
 </header>
 
@@ -64,6 +64,9 @@
       <button id="btnConnect">Connect to dongle</button>
       <button id="btnConnectAny" class="secondary">Show all Bluetooth devices</button>
       <button id="btnDisconnect" class="secondary hide">Disconnect</button>
+      <div id="connErr" class="hide" style="color:var(--bad);margin:8px 0;font-weight:600"></div>
+      <div class="log" id="connLog" style="max-height:30vh"></div>
+      <button id="btnCopy2" class="secondary">Copy connection log</button>
     </div>
     <div class="card">
       <h2>Adapter</h2>
@@ -163,7 +166,10 @@ function log(kind, text, bytes) {
   const el = $('log'); const div = document.createElement('div'); div.className = kind; div.textContent = line; el.appendChild(div);
   while (el.childNodes.length > 600) el.removeChild(el.firstChild);
   el.scrollTop = el.scrollHeight;
+  const cl = $('connLog'); if (cl) { const d2 = document.createElement('div'); d2.className = kind; d2.textContent = line.split('\n')[0]; cl.appendChild(d2); while (cl.childNodes.length > 60) cl.removeChild(cl.firstChild); cl.scrollTop = cl.scrollHeight; }
 }
+function withTimeout(p, ms, what) { return Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(what + ' timed out after ' + ms / 1000 + ' s')), ms))]); }
+function showErr(t) { const e = $('connErr'); e.textContent = t || ''; e.classList.toggle('hide', !t); }
 document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => {
   document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
   document.querySelectorAll('section').forEach(s => s.classList.toggle('active', s.id === 'tab-' + b.dataset.tab));
@@ -172,32 +178,44 @@ if (navigator.bluetooth) $('noBle').classList.add('hide');
 
 // ---------- Connect ----------
 async function connect(any) {
-  if (!navigator.bluetooth) { setStatus('No Bluetooth', 'bad'); return; }
+  showErr('');
+  if (!navigator.bluetooth) { setStatus('No Bluetooth', 'bad'); showErr('This browser has no Bluetooth. Open the page in Bluefy.'); return; }
   try {
     const opts = any ? { acceptAllDevices: true, optionalServices: SERVICES }
-      : { filters: [{ namePrefix: 'IDD' }, { namePrefix: 'OBD' }, { namePrefix: 'V-LINK' }, { namePrefix: 'IOS-Vlink' }, { namePrefix: 'Vgate' }, { namePrefix: 'vLinker' }, { services: [0xfff0] }, { services: [0xffe0] }], optionalServices: SERVICES };
+      : { filters: [{ namePrefix: 'IDD' }, { namePrefix: 'OBD' }, { namePrefix: 'V-LINK' }, { namePrefix: 'IOS-Vlink' }, { namePrefix: 'Vgate' }, { namePrefix: 'vLinker' }], optionalServices: SERVICES };
+    log('sys', 'Step 1: opening device picker (' + (any ? 'all devices' : 'OBD names') + ')');
     device = await navigator.bluetooth.requestDevice(opts);
+    log('sys', 'Step 2: picked "' + (device.name || '(no name)') + '"');
     device.addEventListener('gattserverdisconnected', onDisconnected);
     setStatus('Connecting…', 'warn');
-    log('sys', 'Connecting to ' + (device.name || device.id));
-    const server = await device.gatt.connect();
-    await discover(server);
+    let server = null, lastErr = null;
+    for (let attempt = 1; attempt <= 3 && !server; attempt++) {
+      try {
+        log('sys', 'Step 3: Bluetooth connect, try ' + attempt + ' of 3');
+        server = await withTimeout(device.gatt.connect(), 12000, 'Bluetooth connect');
+      } catch (e) { lastErr = e; log('err', '  ' + e.name + ': ' + e.message); try { device.gatt.disconnect(); } catch (_) {} await new Promise(r => setTimeout(r, 1200)); }
+    }
+    if (!server) throw lastErr || new Error('Could not connect');
+    log('sys', 'Step 4: connected, looking for the serial service');
+    await withTimeout(discover(server), 20000, 'Service discovery');
     $('iDev').textContent = device.name || '(no name)';
     $('btnDisconnect').classList.remove('hide');
     setStatus('Connected', 'ok');
+    log('sys', 'Step 5: talking to the adapter');
     await initAdapter();
   } catch (e) {
-    log('err', 'Connect failed: ' + e.message);
-    setStatus(e.name === 'NotFoundError' ? 'Not connected' : 'Connect failed', e.name === 'NotFoundError' ? '' : 'bad');
+    log('err', 'Connect failed: ' + e.name + ': ' + e.message);
+    if (e.name === 'NotFoundError') { setStatus('Not connected'); showErr('No device chosen. If IDD-212B was not in the list, tap "Show all Bluetooth devices".'); }
+    else { setStatus('Connect failed', 'bad'); showErr('Stopped: ' + e.message); }
   }
 }
 
 async function discover(server) {
   notifyChars = []; writeChar = null;
   let services = [];
-  try { services = await server.getPrimaryServices(); } catch (e) {
-    for (const s of SERVICES) { try { services.push(await server.getPrimaryService(s)); } catch (_) {} }
-  }
+  for (const s of SERVICES) { try { services.push(await withTimeout(server.getPrimaryService(s), 4000, 'service')); } catch (_) {} }
+  if (!services.length) { try { services = await withTimeout(server.getPrimaryServices(), 6000, 'service list'); } catch (e) { log('err', 'Service list failed: ' + e.message); } }
+  if (!services.length) throw new Error('Connected, but found no serial service on the dongle');
   let fallbackWrite = null;
   for (const svc of services) {
     log('sys', 'Service ' + svc.uuid);
@@ -208,7 +226,7 @@ async function discover(server) {
       const props = ['read','write','writeWithoutResponse','notify','indicate'].filter(k => p[k]).join(',');
       log('sys', '  char ' + c.uuid + ' [' + props + ']');
       if (p.notify || p.indicate) {
-        try { await c.startNotifications(); c.addEventListener('characteristicvaluechanged', onRx); notifyChars.push(c); } catch (e) { log('err', '  notify failed: ' + e.message); }
+        try { await withTimeout(c.startNotifications(), 5000, 'notify'); c.addEventListener('characteristicvaluechanged', onRx); notifyChars.push(c); } catch (e) { log('err', '  notify failed: ' + e.message); }
       }
       if (p.write || p.writeWithoutResponse) {
         const short = c.uuid.substr(4, 4);
@@ -477,6 +495,7 @@ $('btnCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(text); log('sys', 'Log copied'); }
   catch (_) { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); log('sys', 'Log copied'); }
 });
+$('btnCopy2').addEventListener('click', () => $('btnCopy').click());
 $('btnClearLog').addEventListener('click', () => { logLines = []; $('log').innerHTML = ''; });
 $('btnProbe').addEventListener('click', async () => {
   if (!writeChar) return;
