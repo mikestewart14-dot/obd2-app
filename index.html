@@ -46,7 +46,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v5</span></h1>
+  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v6</span></h1>
   <span id="status" class="pill">Not connected</span>
 </header>
 
@@ -320,7 +320,7 @@ function cmd(text, timeout = 4000) {
 
 // ---------- SinoCastel "$$"/"@@" protocol ----------
 // Frame: head(2: "$$" up / "@@" down) len(U16 LE, whole frame) id(20) type(2, hi byte first) payload crc(U16 LE, CRC-16/X-25 over all bytes before it) 0D 0A
-let cBuf = [], castelId = null, castelSeen = {}, castelLast = {};
+let castelRepeats = {}, cBuf = [], castelId = null, castelSeen = {}, castelLast = {};
 function crcX25(bytes) {
   let c = 0xffff;
   for (const b of bytes) { c ^= b; for (let k = 0; k < 8; k++) c = (c & 1) ? (c >>> 1) ^ 0x8408 : c >>> 1; }
@@ -380,6 +380,20 @@ function castelFrame(f, crcOk) {
     else if (st === 'time') { const t = Math.floor(Date.now() / 1000); p[0] = t & 255; p[1] = t >> 8 & 255; p[2] = t >> 16 & 255; p[3] = t >>> 24; }
     log('sys', 'Reply style ' + st);
     castelSend(0x1001, p, 'hello reply');
+  } else if (f[0] === 0x24 && (type >> 8) === 0x20 && type !== 0x2001 && $('autoAck').checked) {
+    // Data/record frame. The dongle likely waits for an ack before sending the next record.
+    // We don't know the exact ack yet, so try a different guess each time the same frame is re-sent.
+    const key = tHex + hex(payload);
+    const n = castelRepeats[key] = (castelRepeats[key] || 0) + 1;
+    const plans = [
+      ['ack 0x1001 + newest number', 0x1001, () => { const p = new Uint8Array(12); p.set(payload.subarray(4, 8)); p.fill(0xff, 4); return p; }],
+      ['ack 0x10' + tHex.slice(4) + ' echo', 0x1000 | (type & 0xff), () => payload.slice(0, 8)],
+      ['ack 0x1001 + first number', 0x1001, () => { const p = new Uint8Array(12); p.set(payload.subarray(0, 4)); p.fill(0xff, 4); return p; }],
+      ['ack 0x10' + tHex.slice(4) + ' empty', 0x1000 | (type & 0xff), () => new Uint8Array(0)],
+    ];
+    const [name, t2, mk] = plans[(n - 1) % plans.length];
+    log('sys', 'Seen this exact frame ' + n + ' time(s); trying ' + name);
+    castelSend(t2, mk(), name);
   }
 }
 const _as = localStorage.getItem('ackStyle'); if (_as) $('ackStyle').value = _as;
