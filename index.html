@@ -46,7 +46,7 @@
 </head>
 <body>
 <header>
-  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v3</span></h1>
+  <h1>OBD2 Reader <span style="font-size:11px;color:var(--dim)">v4</span></h1>
   <span id="status" class="pill">Not connected</span>
 </header>
 
@@ -91,6 +91,12 @@
       <button id="btnLive">Start live data</button>
     </div>
     <div class="gauges" id="gauges"></div>
+    <div class="card hide" id="castelCard">
+      <h2>SinoCastel data (private protocol)</h2>
+      <div class="kv" id="castelKv"></div>
+      <p class="note">Message types seen so far:</p>
+      <pre id="castelTypes">–</pre>
+    </div>
     <p class="note" id="liveNote">Gauges the car doesn't support stay grey.</p>
   </section>
 
@@ -120,6 +126,9 @@
       <div class="log" id="log"></div>
       <div class="row"><button id="btnCopy" class="secondary">Copy log</button><button id="btnClearLog" class="secondary">Clear log</button></div>
       <div class="row"><button id="btnProbe" class="secondary">Probe dongle</button></div>
+      <label class="chk"><input type="checkbox" id="autoAck" checked> Auto-answer the dongle's hello (0x2001 → 0x1001)</label>
+      <p class="note">Send a SinoCastel frame: type in hex, then payload hex, e.g. <code>1001 87180000 FFFFFFFFFFFFFFFF</code></p>
+      <div class="row"><button id="btnSendCastel" class="secondary">Send as Castel frame</button></div>
     </div>
   </section>
 </main>
@@ -269,6 +278,7 @@ function onDisconnected() {
 function onRx(ev) {
   const bytes = new Uint8Array(ev.target.value.buffer, ev.target.value.byteOffset, ev.target.value.byteLength);
   log('rx', printable(bytes), bytes);
+  castelFeed(bytes);
   rxBuf += new TextDecoder('latin1').decode(bytes);
   if (pending && rxBuf.includes('>')) {
     const i = rxBuf.indexOf('>'); const resp = rxBuf.slice(0, i); rxBuf = rxBuf.slice(i + 1);
@@ -306,11 +316,81 @@ function cmd(text, timeout = 4000) {
   return next;
 }
 
+
+// ---------- SinoCastel "$$"/"@@" protocol ----------
+// Frame: head(2: "$$" up / "@@" down) len(U16 LE, whole frame) id(20) type(2, hi byte first) payload crc(U16 LE, CRC-16/X-25 over all bytes before it) 0D 0A
+let cBuf = [], castelId = null, castelSeen = {}, castelLast = {};
+function crcX25(bytes) {
+  let c = 0xffff;
+  for (const b of bytes) { c ^= b; for (let k = 0; k < 8; k++) c = (c & 1) ? (c >>> 1) ^ 0x8408 : c >>> 1; }
+  return (c ^ 0xffff) & 0xffff;
+}
+function castelBuild(type, payload, head = 0x40) {
+  const id = castelId || new Uint8Array(20);
+  const len = 2 + 2 + 20 + 2 + payload.length + 2 + 2;
+  const f = new Uint8Array(len);
+  f[0] = head; f[1] = head; f[2] = len & 0xff; f[3] = len >> 8;
+  f.set(id, 4); f[24] = type >> 8; f[25] = type & 0xff; f.set(payload, 26);
+  const c = crcX25(f.subarray(0, len - 4)); f[len - 4] = c & 0xff; f[len - 3] = c >> 8; f[len - 2] = 0x0d; f[len - 1] = 0x0a;
+  return f;
+}
+async function castelSend(type, payload, why) {
+  if (!writeChar) return;
+  const f = castelBuild(type, payload);
+  log('tx', 'Castel 0x' + type.toString(16).padStart(4, '0').toUpperCase() + (why ? ' (' + why + ')' : ''), f);
+  await writeBytes(f).catch(e => log('err', errText(e)));
+}
+const u32 = (b, o) => (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0;
+function castelFeed(bytes) {
+  for (const b of bytes) cBuf.push(b);
+  while (cBuf.length >= 4) {
+    const h = cBuf.findIndex((x, i) => (x === 0x24 || x === 0x40) && cBuf[i + 1] === x);
+    if (h < 0) { cBuf = cBuf.slice(-1); return; }
+    if (h > 0) cBuf = cBuf.slice(h);
+    if (cBuf.length < 4) return;
+    const len = cBuf[2] | cBuf[3] << 8;
+    if (len < 30 || len > 2048) { cBuf.shift(); continue; }
+    if (cBuf.length < len) return;
+    const f = Uint8Array.from(cBuf.slice(0, len)); cBuf = cBuf.slice(len);
+    const crcOk = crcX25(f.subarray(0, len - 4)) === (f[len - 4] | f[len - 3] << 8);
+    castelFrame(f, crcOk);
+  }
+}
+function castelFrame(f, crcOk) {
+  const len = f.length, type = f[24] << 8 | f[25], payload = f.subarray(26, len - 4);
+  const idStr = Array.from(f.subarray(4, 24)).filter(x => x).map(x => String.fromCharCode(x)).join('');
+  const tHex = '0x' + type.toString(16).padStart(4, '0').toUpperCase();
+  if (!castelId) castelId = f.slice(4, 24);
+  if (mode !== 'castel') {
+    mode = 'castel'; $('iMode').textContent = 'SinoCastel private protocol'; $('iElm').textContent = 'ID ' + idStr;
+    $('castelCard').classList.remove('hide'); setStatus('Connected (SinoCastel)', 'ok');
+  }
+  log('sys', `Castel frame ${tHex} from ${idStr}, ${len} bytes, CRC ${crcOk ? 'OK' : 'BAD'}; payload [${hex(payload)}]`);
+  castelSeen[tHex] = (castelSeen[tHex] || 0) + 1; castelLast[tHex] = hex(payload);
+  $('castelTypes').textContent = Object.keys(castelSeen).map(k => `${k} ×${castelSeen[k]}\n  ${castelLast[k]}`).join('\n');
+  const kv = [['Device ID', idStr], ['Last message', tHex + ' at ' + new Date().toLocaleTimeString()]];
+  if (payload.length >= 8) { kv.push(['Counter', u32(payload, 0)]); const t = u32(payload, 4); kv.push(['Dongle clock', new Date(t * 1000).toISOString().replace('T', ' ').slice(0, 19) + ' UTC']); }
+  $('castelKv').innerHTML = kv.map(([k, v]) => `<div>${esc(k)}</div><div>${esc(v)}</div>`).join('');
+  if (type === 0x2001 && f[0] === 0x24 && $('autoAck').checked) {
+    // Login reply seen in the wild: "@@" len id 0x1001 + first 4 payload bytes + 8 x FF
+    const p = new Uint8Array(12); p.set(payload.subarray(0, 4), 0); p.fill(0xff, 4);
+    castelSend(0x1001, p, 'hello reply');
+  }
+}
+$('btnSendCastel').addEventListener('click', () => {
+  const parts = $('rawCmd').value.trim().split(/\s+/); const t = parseInt(parts.shift() || '', 16);
+  const h = parts.join('').replace(/[^0-9a-f]/gi, '');
+  if (isNaN(t) || h.length % 2) { log('err', 'Format: TYPE PAYLOAD, e.g. 1001 87180000FFFFFFFFFFFFFFFF'); return; }
+  castelSend(t, new Uint8Array((h.match(/../g) || []).map(x => parseInt(x, 16))), 'manual');
+});
+
 // ---------- ELM327 init / detection ----------
 async function initAdapter() {
   setStatus('Talking to adapter…', 'warn');
   let r = await cmd('ATZ', 5000);
+  if (mode === 'castel') { log('sys', 'Dongle speaks the SinoCastel protocol, skipping ELM327 setup. See the Live tab.'); return; }
   if (r === null || !/ELM|OBD|v\d|OK/i.test(r)) { r = await cmd('ATI', 3000); }
+  if (mode === 'castel') return;
   if (r === null || !/ELM|OBD|v\d|OK/i.test(r)) {
     mode = 'proprietary';
     $('iMode').textContent = 'Not ELM327 (proprietary)';
@@ -417,7 +497,7 @@ async function liveLoop() {
   $('btnLive').textContent = 'Start live data';
 }
 $('btnLive').addEventListener('click', () => {
-  if (mode !== 'elm') { $('liveNote').textContent = mode === 'proprietary' ? 'This dongle did not answer standard OBD commands. See the Raw tab.' : 'Connect first.'; return; }
+  if (mode !== 'elm') { $('liveNote').textContent = mode === 'castel' ? 'This dongle uses the SinoCastel protocol. Its data shows in the card above while I decode it.' : mode === 'proprietary' ? 'This dongle did not answer standard OBD commands. See the Raw tab.' : 'Connect first.'; return; }
   liveOn = !liveOn; $('btnLive').textContent = liveOn ? 'Stop live data' : 'Start live data';
   if (liveOn) liveLoop();
 });
