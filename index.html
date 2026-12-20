@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0f1115">
+<title>OBD2 Reader</title>
+<style>
+  :root { --bg:#0f1115; --card:#191c23; --line:#2a2f3a; --text:#e8eaf0; --dim:#8a92a3; --accent:#4cc2ff; --ok:#3ddc84; --warn:#ffb020; --bad:#ff5468; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.4 -apple-system, system-ui, sans-serif; padding:env(safe-area-inset-top) 0 calc(70px + env(safe-area-inset-bottom)); }
+  header { padding:14px 16px 8px; display:flex; align-items:center; gap:10px; }
+  header h1 { font-size:20px; margin:0; flex:1; }
+  .pill { font-size:12px; padding:4px 10px; border-radius:99px; background:var(--line); color:var(--dim); }
+  .pill.ok { background:#123d27; color:var(--ok); } .pill.warn { background:#3d2e10; color:var(--warn); } .pill.bad { background:#3d1219; color:var(--bad); }
+  main { padding:0 12px; }
+  section { display:none; } section.active { display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px; margin:10px 0; }
+  .card h2 { font-size:15px; margin:0 0 8px; color:var(--dim); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  button { font:inherit; border:0; border-radius:12px; padding:12px 14px; background:var(--accent); color:#00131d; font-weight:600; width:100%; margin:4px 0; }
+  button.secondary { background:var(--line); color:var(--text); }
+  button.danger { background:var(--bad); color:#fff; }
+  button:disabled { opacity:.4; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  .gauges { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .g { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px; }
+  .g .l { font-size:12px; color:var(--dim); } .g .v { font-size:30px; font-weight:700; font-variant-numeric:tabular-nums; } .g .u { font-size:13px; color:var(--dim); margin-left:4px; }
+  .g.na .v { color:var(--line); }
+  .dtc { border-top:1px solid var(--line); padding:10px 0; } .dtc:first-child { border-top:0; }
+  .dtc b { font-size:18px; color:var(--warn); } .dtc .t { font-size:12px; color:var(--dim); }
+  .dtc a { color:var(--accent); font-size:13px; }
+  pre, .log { background:#0a0c10; border:1px solid var(--line); border-radius:10px; padding:10px; font:12px/1.35 ui-monospace, Menlo, monospace; white-space:pre-wrap; word-break:break-all; max-height:45vh; overflow:auto; margin:6px 0; }
+  .log .tx { color:var(--accent); } .log .rx { color:var(--ok); } .log .sys { color:var(--dim); } .log .err { color:var(--bad); }
+  input[type=text] { font:15px ui-monospace, Menlo, monospace; width:100%; padding:12px; border-radius:10px; border:1px solid var(--line); background:#0a0c10; color:var(--text); }
+  label.chk { display:flex; align-items:center; gap:8px; font-size:14px; color:var(--dim); margin:6px 0; }
+  .kv { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; font-size:14px; } .kv div:nth-child(odd) { color:var(--dim); }
+  nav { position:fixed; bottom:0; left:0; right:0; display:flex; background:#12151b; border-top:1px solid var(--line); padding-bottom:env(safe-area-inset-bottom); }
+  nav button { background:none; color:var(--dim); border-radius:0; margin:0; padding:12px 4px; font-size:13px; }
+  nav button.active { color:var(--accent); }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.6); display:none; align-items:center; justify-content:center; padding:20px; z-index:9; }
+  .modal.show { display:flex; } .modal .card { max-width:420px; width:100%; }
+  .note { font-size:13px; color:var(--dim); }
+  .hide { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>OBD2 Reader</h1>
+  <span id="status" class="pill">Not connected</span>
+</header>
+
+<main>
+  <!-- CONNECT -->
+  <section id="tab-connect" class="active">
+    <div class="card" id="noBle">
+      <h2>Bluetooth not available</h2>
+      <p>This browser can't use Bluetooth. On iPhone, open this page in the free <b>Bluefy</b> app from the App Store (Safari and Chrome on iPhone can't do Bluetooth).</p>
+      <p><a style="color:var(--accent)" href="https://apps.apple.com/app/id1492822055" target="_blank" rel="noopener">Get Bluefy on the App Store</a></p>
+    </div>
+    <div class="card">
+      <h2>Connect</h2>
+      <p class="note">Ignition ON. Close any other app that's connected to the dongle first (a Bluetooth LE dongle only talks to one app at a time). Don't pair it in iPhone Settings.</p>
+      <button id="btnConnect">Connect to dongle</button>
+      <button id="btnConnectAny" class="secondary">Show all Bluetooth devices</button>
+      <button id="btnDisconnect" class="secondary hide">Disconnect</button>
+    </div>
+    <div class="card">
+      <h2>Adapter</h2>
+      <div class="kv" id="info">
+        <div>Device</div><div id="iDev">–</div>
+        <div>Mode</div><div id="iMode">–</div>
+        <div>Adapter</div><div id="iElm">–</div>
+        <div>Protocol</div><div id="iProto">–</div>
+        <div>Battery</div><div id="iVolt">–</div>
+        <div>VIN</div><div id="iVin">–</div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Units</h2>
+      <label class="chk"><input type="checkbox" id="imperial" checked> Use mph and °F</label>
+    </div>
+  </section>
+
+  <!-- LIVE -->
+  <section id="tab-live">
+    <div class="row" style="margin-top:10px">
+      <button id="btnLive">Start live data</button>
+    </div>
+    <div class="gauges" id="gauges"></div>
+    <p class="note" id="liveNote">Gauges the car doesn't support stay grey.</p>
+  </section>
+
+  <!-- CODES -->
+  <section id="tab-codes">
+    <div class="card">
+      <h2>Trouble codes</h2>
+      <button id="btnReadCodes">Read codes</button>
+      <div id="milBox" class="note"></div>
+      <div id="codes"></div>
+    </div>
+    <div class="card">
+      <h2>Clear codes</h2>
+      <p class="note">Turns off the check engine light and erases freeze-frame data. The light comes back if the fault is still there. Engine off, ignition on.</p>
+      <button id="btnClear" class="danger">Clear codes…</button>
+    </div>
+  </section>
+
+  <!-- RAW -->
+  <section id="tab-raw">
+    <div class="card">
+      <h2>Raw terminal / sniffer</h2>
+      <p class="note">Everything the dongle sends shows here as text and hex. If the dongle doesn't speak standard OBD (ELM327), tap <b>Copy log</b> and send it to Claude to decode.</p>
+      <div class="row"><input type="text" id="rawCmd" placeholder="ATI   or   hex: 40 40 00 ..." autocapitalize="characters" autocorrect="off" spellcheck="false"></div>
+      <div class="row"><button id="btnSend">Send</button><button id="btnSendHex" class="secondary">Send as hex</button></div>
+      <label class="chk"><input type="checkbox" id="showHex" checked> Show hex</label>
+      <div class="log" id="log"></div>
+      <div class="row"><button id="btnCopy" class="secondary">Copy log</button><button id="btnClearLog" class="secondary">Clear log</button></div>
+      <div class="row"><button id="btnProbe" class="secondary">Probe dongle</button></div>
+    </div>
+  </section>
+</main>
+
+<nav>
+  <button data-tab="connect" class="active">Connect</button>
+  <button data-tab="live">Live</button>
+  <button data-tab="codes">Codes</button>
+  <button data-tab="raw">Raw</button>
+</nav>
+
+<div class="modal" id="confirmModal">
+  <div class="card">
+    <h2>Clear all trouble codes?</h2>
+    <p>This erases stored codes and freeze-frame data and turns off the check engine light. It can't be undone.</p>
+    <div class="row"><button class="secondary" id="cNo">Cancel</button><button class="danger" id="cYes">Clear codes</button></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+// ---------- BLE constants ----------
+// Common BLE serial services used by OBD2 dongles. FFF0 is what IDD-212B advertises.
+const SERVICES = [0xfff0, 0xffe0, 0x18f0, 0xfee7, 0xffb0, 0xae30,
+  'e7810a71-73ae-499d-8c15-faa9aef0c3f2', '0000ffe5-0000-1000-8000-00805f9b34fb',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455', '6e400001-b5a3-f393-e0a9-e50e24dcca9e'];
+
+const $ = id => document.getElementById(id);
+let device = null, writeChar = null, notifyChars = [], writeNoResp = false;
+let rxBuf = '', pending = null, mode = 'unknown', isCan = false, liveOn = false, busy = Promise.resolve();
+let logLines = [];
+
+// ---------- UI helpers ----------
+function setStatus(text, cls) { const s = $('status'); s.textContent = text; s.className = 'pill ' + (cls || ''); }
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function hex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2, '0').toUpperCase()).join(' '); }
+function printable(bytes) { return Array.from(bytes, b => (b >= 32 && b < 127) ? String.fromCharCode(b) : (b === 13 ? '\\r' : b === 10 ? '\\n' : '·')).join(''); }
+function log(kind, text, bytes) {
+  const t = new Date().toISOString().substr(11, 12);
+  let line = `${t} ${kind === 'tx' ? '>>' : kind === 'rx' ? '<<' : '--'} ${text}`;
+  if (bytes && $('showHex').checked) line += `\n             [${hex(bytes)}]`;
+  logLines.push(line);
+  if (logLines.length > 3000) logLines.shift();
+  const el = $('log'); const div = document.createElement('div'); div.className = kind; div.textContent = line; el.appendChild(div);
+  while (el.childNodes.length > 600) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+document.querySelectorAll('nav button').forEach(b => b.addEventListener('click', () => {
+  document.querySelectorAll('nav button').forEach(x => x.classList.toggle('active', x === b));
+  document.querySelectorAll('section').forEach(s => s.classList.toggle('active', s.id === 'tab-' + b.dataset.tab));
+}));
+if (navigator.bluetooth) $('noBle').classList.add('hide');
+
+// ---------- Connect ----------
+async function connect(any) {
+  if (!navigator.bluetooth) { setStatus('No Bluetooth', 'bad'); return; }
+  try {
+    const opts = any ? { acceptAllDevices: true, optionalServices: SERVICES }
+      : { filters: [{ namePrefix: 'IDD' }, { namePrefix: 'OBD' }, { namePrefix: 'V-LINK' }, { namePrefix: 'IOS-Vlink' }, { namePrefix: 'Vgate' }, { namePrefix: 'vLinker' }, { services: [0xfff0] }, { services: [0xffe0] }], optionalServices: SERVICES };
+    device = await navigator.bluetooth.requestDevice(opts);
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    setStatus('Connecting…', 'warn');
+    log('sys', 'Connecting to ' + (device.name || device.id));
+    const server = await device.gatt.connect();
+    await discover(server);
+    $('iDev').textContent = device.name || '(no name)';
+    $('btnDisconnect').classList.remove('hide');
+    setStatus('Connected', 'ok');
+    await initAdapter();
+  } catch (e) {
+    log('err', 'Connect failed: ' + e.message);
+    setStatus(e.name === 'NotFoundError' ? 'Not connected' : 'Connect failed', e.name === 'NotFoundError' ? '' : 'bad');
+  }
+}
+
+async function discover(server) {
+  notifyChars = []; writeChar = null;
+  let services = [];
+  try { services = await server.getPrimaryServices(); } catch (e) {
+    for (const s of SERVICES) { try { services.push(await server.getPrimaryService(s)); } catch (_) {} }
+  }
+  let fallbackWrite = null;
+  for (const svc of services) {
+    log('sys', 'Service ' + svc.uuid);
+    let chars = [];
+    try { chars = await svc.getCharacteristics(); } catch (_) { continue; }
+    for (const c of chars) {
+      const p = c.properties;
+      const props = ['read','write','writeWithoutResponse','notify','indicate'].filter(k => p[k]).join(',');
+      log('sys', '  char ' + c.uuid + ' [' + props + ']');
+      if (p.notify || p.indicate) {
+        try { await c.startNotifications(); c.addEventListener('characteristicvaluechanged', onRx); notifyChars.push(c); } catch (e) { log('err', '  notify failed: ' + e.message); }
+      }
+      if (p.write || p.writeWithoutResponse) {
+        const short = c.uuid.substr(4, 4);
+        // Prefer FFF2 / FFE1 style serial write chars
+        if (!writeChar && (short === 'fff2' || short === 'ffe1' || short === 'fff1')) writeChar = c;
+        if (!fallbackWrite) fallbackWrite = c;
+      }
+    }
+  }
+  if (!writeChar) writeChar = fallbackWrite;
+  if (!writeChar) throw new Error('No writable characteristic found');
+  writeNoResp = !writeChar.properties.write && writeChar.properties.writeWithoutResponse;
+  log('sys', 'Writing to ' + writeChar.uuid + (writeNoResp ? ' (no response)' : ''));
+}
+
+function onDisconnected() {
+  liveOn = false; $('btnLive').textContent = 'Start live data';
+  setStatus('Disconnected', 'bad'); log('sys', 'Disconnected');
+  $('btnDisconnect').classList.add('hide');
+  if (pending) { pending.reject(new Error('disconnected')); pending = null; }
+}
+
+// ---------- Transport ----------
+function onRx(ev) {
+  const bytes = new Uint8Array(ev.target.value.buffer, ev.target.value.byteOffset, ev.target.value.byteLength);
+  log('rx', printable(bytes), bytes);
+  rxBuf += new TextDecoder('latin1').decode(bytes);
+  if (pending && rxBuf.includes('>')) {
+    const i = rxBuf.indexOf('>'); const resp = rxBuf.slice(0, i); rxBuf = rxBuf.slice(i + 1);
+    const p = pending; pending = null; clearTimeout(p.timer); p.resolve(resp);
+  }
+}
+
+async function writeBytes(bytes) {
+  for (let i = 0; i < bytes.length; i += 20) {
+    const chunk = bytes.slice(i, i + 20);
+    if (writeNoResp) await writeChar.writeValueWithoutResponse(chunk);
+    else if (writeChar.writeValueWithResponse) await writeChar.writeValueWithResponse(chunk);
+    else await writeChar.writeValue(chunk);
+  }
+}
+
+// Send an ELM-style text command, wait for the '>' prompt. Serialized.
+function cmd(text, timeout = 4000) {
+  const run = async () => {
+    if (!writeChar) throw new Error('not connected');
+    rxBuf = '';
+    const bytes = new TextEncoder().encode(text + '\r');
+    log('tx', text, bytes);
+    const p = new Promise((resolve, reject) => {
+      pending = { resolve, reject, timer: setTimeout(() => { pending = null; const r = rxBuf; rxBuf = ''; resolve(r === '' ? null : r + '\u0000TIMEOUT'); }, timeout) };
+    });
+    await writeBytes(bytes);
+    let r = await p;
+    if (r === null) return null;
+    r = r.replace(/\u0000TIMEOUT$/, '');
+    return r.replace(/\r/g, '\n').split('\n').map(s => s.trim()).filter(s => s && s !== text && !/^SEARCHING/i.test(s)).join('\n');
+  };
+  const next = busy.then(run, run);
+  busy = next.catch(() => {});
+  return next;
+}
+
+// ---------- ELM327 init / detection ----------
+async function initAdapter() {
+  setStatus('Talking to adapter…', 'warn');
+  let r = await cmd('ATZ', 5000);
+  if (r === null || !/ELM|OBD|v\d|OK/i.test(r)) { r = await cmd('ATI', 3000); }
+  if (r === null || !/ELM|OBD|v\d|OK/i.test(r)) {
+    mode = 'proprietary';
+    $('iMode').textContent = 'Not ELM327 (proprietary)';
+    $('iElm').textContent = r ? r.replace(/\n/g, ' ').slice(0, 40) : 'no reply';
+    setStatus('Connected, unknown protocol', 'warn');
+    log('sys', 'Dongle did not answer ELM327 commands. Watch the Raw tab: it may push its own data. Tap "Probe dongle" to try more.');
+    return;
+  }
+  mode = 'elm';
+  $('iMode').textContent = 'ELM327 compatible';
+  $('iElm').textContent = r.split('\n').pop();
+  for (const c of ['ATE0', 'ATL0', 'ATS0', 'ATH0', 'ATAT1', 'ATSP0']) await cmd(c);
+  const p = await cmd('0100', 12000);
+  if (!p || /UNABLE|NO DATA|ERROR|STOPPED|CAN ERROR/i.test(p)) {
+    $('iProto').textContent = 'No reply from car (' + (p || 'timeout').split('\n')[0] + ')';
+    setStatus('Adapter OK, car not responding', 'warn');
+    return;
+  }
+  const dp = await cmd('ATDPN'); const dpName = await cmd('ATDP');
+  const num = (dp || '').replace(/^A/, '');
+  isCan = /^[6-9AB]/i.test(num);
+  $('iProto').textContent = (dpName || '?');
+  const v = await cmd('ATRV'); $('iVolt').textContent = v || '–';
+  readVin().catch(() => {});
+  setStatus('Connected to car', 'ok');
+}
+
+async function readVin() {
+  const r = await cmd('0902', 6000); if (!r) return;
+  const b = bytesFrom(r);
+  const i = b.findIndex((x, k) => x === 0x49 && b[k + 1] === 0x02);
+  if (i < 0) return;
+  const chars = b.slice(i + 2).filter(x => x >= 0x30 && x <= 0x5a).map(x => String.fromCharCode(x)).join('');
+  const vin = chars.slice(-17);
+  if (vin.length === 17) $('iVin').textContent = vin;
+}
+
+// Parse hex bytes out of an ELM response, removing CAN multi-frame prefixes like "0:" and a lone length line.
+function bytesFrom(resp) {
+  const out = [];
+  for (let line of resp.split('\n')) {
+    line = line.trim();
+    if (/^[0-9A-F]{3}$/i.test(line)) continue;            // ISO-TP total length line
+    line = line.replace(/^[0-9A-F]:\s*/i, '');            // frame index "0:"
+    if (!/^[0-9A-F\s]+$/i.test(line)) continue;
+    const h = line.replace(/\s+/g, '');
+    for (let k = 0; k + 1 < h.length; k += 2) out.push(parseInt(h.substr(k, 2), 16));
+  }
+  return out;
+}
+
+// ---------- Live data ----------
+const imperial = () => $('imperial').checked;
+const PIDS = [
+  { pid: '0C', name: 'Engine RPM', n: 2, f: b => ((b[0] * 256 + b[1]) / 4).toFixed(0), u: () => 'rpm' },
+  { pid: '0D', name: 'Speed', n: 1, f: b => imperial() ? (b[0] * 0.621371).toFixed(0) : b[0], u: () => imperial() ? 'mph' : 'km/h' },
+  { pid: '05', name: 'Coolant', n: 1, f: b => tempC(b[0] - 40), u: () => imperial() ? '°F' : '°C' },
+  { pid: '04', name: 'Engine load', n: 1, f: b => (b[0] * 100 / 255).toFixed(0), u: () => '%' },
+  { pid: '11', name: 'Throttle', n: 1, f: b => (b[0] * 100 / 255).toFixed(0), u: () => '%' },
+  { pid: '0F', name: 'Intake air', n: 1, f: b => tempC(b[0] - 40), u: () => imperial() ? '°F' : '°C' },
+  { pid: '2F', name: 'Fuel level', n: 1, f: b => (b[0] * 100 / 255).toFixed(0), u: () => '%' },
+  { pid: '10', name: 'MAF airflow', n: 2, f: b => ((b[0] * 256 + b[1]) / 100).toFixed(1), u: () => 'g/s' },
+  { pid: '0B', name: 'Intake pressure', n: 1, f: b => b[0], u: () => 'kPa' },
+  { pid: '46', name: 'Outside air', n: 1, f: b => tempC(b[0] - 40), u: () => imperial() ? '°F' : '°C' },
+  { pid: '06', name: 'Fuel trim short', n: 1, f: b => ((b[0] - 128) * 100 / 128).toFixed(1), u: () => '%' },
+  { pid: '07', name: 'Fuel trim long', n: 1, f: b => ((b[0] - 128) * 100 / 128).toFixed(1), u: () => '%' },
+  { pid: 'RV', name: 'Battery', n: 0, u: () => 'V' },
+];
+function tempC(c) { return imperial() ? (c * 9 / 5 + 32).toFixed(0) : c.toFixed(0); }
+function buildGauges() {
+  $('gauges').innerHTML = PIDS.map(p => `<div class="g na" id="g${p.pid}"><div class="l">${esc(p.name)}</div><span class="v">–</span><span class="u">${esc(p.u())}</span></div>`).join('');
+}
+buildGauges();
+$('imperial').addEventListener('change', buildGauges);
+
+function setGauge(p, val) {
+  const g = $('g' + p.pid); if (!g) return;
+  g.querySelector('.v').textContent = val; g.querySelector('.u').textContent = p.u();
+  g.classList.toggle('na', val === '–');
+}
+
+async function readPid(p) {
+  if (p.pid === 'RV') { const r = await cmd('ATRV', 2000); return r ? (r.match(/[\d.]+/) || ['–'])[0] : '–'; }
+  const r = await cmd('01' + p.pid, 2500);
+  if (!r || /NO DATA|ERROR|\?/.test(r)) return '–';
+  const b = bytesFrom(r); const code = parseInt(p.pid, 16);
+  const i = b.findIndex((x, k) => x === 0x41 && b[k + 1] === code);
+  if (i < 0 || b.length < i + 2 + p.n) return '–';
+  return p.f(b.slice(i + 2, i + 2 + p.n));
+}
+
+async function liveLoop() {
+  const skip = new Set(); let misses = {};
+  while (liveOn) {
+    for (const p of PIDS) {
+      if (!liveOn) break;
+      if (skip.has(p.pid)) continue;
+      try {
+        const v = await readPid(p); setGauge(p, v);
+        if (v === '–') { misses[p.pid] = (misses[p.pid] || 0) + 1; if (misses[p.pid] >= 3) skip.add(p.pid); } else misses[p.pid] = 0;
+      } catch (e) { if (!device || !device.gatt.connected) { liveOn = false; break; } }
+    }
+  }
+  $('btnLive').textContent = 'Start live data';
+}
+$('btnLive').addEventListener('click', () => {
+  if (mode !== 'elm') { $('liveNote').textContent = mode === 'proprietary' ? 'This dongle did not answer standard OBD commands. See the Raw tab.' : 'Connect first.'; return; }
+  liveOn = !liveOn; $('btnLive').textContent = liveOn ? 'Stop live data' : 'Start live data';
+  if (liveOn) liveLoop();
+});
+
+// ---------- Trouble codes ----------
+const DTC_DESC = {
+  P0010:'Camshaft actuator circuit (bank 1)', P0011:'Camshaft timing over-advanced (bank 1)', P0016:'Crank/cam position correlation (bank 1)',
+  P0087:'Fuel rail pressure too low', P0101:'MAF sensor range/performance', P0102:'MAF sensor circuit low', P0113:'Intake air temp sensor high',
+  P0117:'Coolant temp sensor low', P0118:'Coolant temp sensor high', P0121:'Throttle position sensor range', P0125:'Coolant temp too low for closed loop',
+  P0128:'Thermostat (coolant below regulating temp)', P0130:'O2 sensor circuit (B1S1)', P0133:'O2 sensor slow response (B1S1)', P0135:'O2 sensor heater (B1S1)',
+  P0141:'O2 sensor heater (B1S2)', P0171:'System too lean (bank 1)', P0172:'System too rich (bank 1)', P0174:'System too lean (bank 2)', P0175:'System too rich (bank 2)',
+  P0300:'Random/multiple cylinder misfire', P0301:'Cylinder 1 misfire', P0302:'Cylinder 2 misfire', P0303:'Cylinder 3 misfire', P0304:'Cylinder 4 misfire',
+  P0305:'Cylinder 5 misfire', P0306:'Cylinder 6 misfire', P0307:'Cylinder 7 misfire', P0308:'Cylinder 8 misfire', P0325:'Knock sensor circuit (bank 1)',
+  P0335:'Crankshaft position sensor circuit', P0340:'Camshaft position sensor circuit', P0401:'EGR flow insufficient', P0411:'Secondary air injection incorrect flow',
+  P0420:'Catalyst efficiency below threshold (bank 1)', P0430:'Catalyst efficiency below threshold (bank 2)', P0440:'EVAP system malfunction',
+  P0441:'EVAP incorrect purge flow', P0442:'EVAP small leak', P0446:'EVAP vent control circuit', P0455:'EVAP large leak', P0456:'EVAP very small leak',
+  P0496:'EVAP high purge flow', P0500:'Vehicle speed sensor', P0505:'Idle control system', P0506:'Idle RPM lower than expected', P0507:'Idle RPM higher than expected',
+  P0562:'System voltage low', P0563:'System voltage high', P0600:'Serial communication link', P0700:'Transmission control system (see TCM codes)',
+  P0715:'Transmission input speed sensor', P0720:'Transmission output speed sensor', P0740:'Torque converter clutch circuit', P0750:'Shift solenoid A',
+  P2096:'Post-catalyst fuel trim too lean (bank 1)', P2097:'Post-catalyst fuel trim too rich (bank 1)', P2135:'Throttle position sensor correlation',
+  P2187:'System too lean at idle (bank 1)', P2188:'System too rich at idle (bank 1)', U0100:'Lost communication with ECM/PCM', U0101:'Lost communication with TCM',
+  U0121:'Lost communication with ABS module', U0140:'Lost communication with body control module'
+};
+function decodeDtc(a, b) {
+  const sys = 'PCBU'[a >> 6];
+  return sys + ((a >> 4) & 3) + (a & 0xf).toString(16).toUpperCase() + b.toString(16).padStart(2, '0').toUpperCase();
+}
+function parseDtcs(resp, svcByte) {
+  const out = new Set();
+  // Per-line handling keeps multiple ECUs separate on non-CAN cars.
+  const b = bytesFrom(resp);
+  let i = 0;
+  while (i < b.length) {
+    if (b[i] !== svcByte) { i++; continue; }
+    i++;
+    let count = Infinity;
+    if (isCan) { count = b[i]; i++; }
+    let n = 0;
+    while (i + 1 < b.length && n < count && b[i] !== svcByte) {
+      const x = b[i], y = b[i + 1]; i += 2; n++;
+      if (x === 0 && y === 0) continue;
+      out.add(decodeDtc(x, y));
+    }
+  }
+  return [...out];
+}
+async function readCodes() {
+  if (mode !== 'elm') { $('codes').innerHTML = '<p class="note">Connect to an ELM327-compatible dongle first.</p>'; return; }
+  $('codes').innerHTML = '<p class="note">Reading…</p>';
+  const mil = await cmd('0101');
+  const mb = bytesFrom(mil || ''); const mi = mb.findIndex((x, k) => x === 0x41 && mb[k + 1] === 0x01);
+  if (mi >= 0) { const a = mb[mi + 2]; $('milBox').textContent = `Check engine light: ${a & 0x80 ? 'ON' : 'off'} · ${a & 0x7f} stored code(s) reported`; }
+  const groups = [['Stored', '03', 0x43], ['Pending', '07', 0x47], ['Permanent', '0A', 0x4A]];
+  let html = '';
+  for (const [label, c, sb] of groups) {
+    const r = await cmd(c, 6000);
+    const list = r && !/NO DATA|ERROR|\?/.test(r) ? parseDtcs(r, sb) : [];
+    for (const code of list) {
+      const d = DTC_DESC[code] || 'Look up this code for your car';
+      html += `<div class="dtc"><b>${esc(code)}</b> <span class="t">${esc(label)}</span><div>${esc(d)}</div><a href="https://www.google.com/search?q=${encodeURIComponent(code + ' code')}" target="_blank" rel="noopener">Search ${esc(code)}</a></div>`;
+    }
+  }
+  $('codes').innerHTML = html || '<p style="color:var(--ok)">No trouble codes found.</p>';
+}
+$('btnReadCodes').addEventListener('click', () => readCodes().catch(e => log('err', e.message)));
+$('btnClear').addEventListener('click', () => { if (mode === 'elm') $('confirmModal').classList.add('show'); });
+$('cNo').addEventListener('click', () => $('confirmModal').classList.remove('show'));
+$('cYes').addEventListener('click', async () => {
+  $('confirmModal').classList.remove('show');
+  const r = await cmd('04', 6000);
+  log('sys', 'Clear codes reply: ' + r);
+  await readCodes();
+});
+
+// ---------- Raw terminal ----------
+$('btnConnect').addEventListener('click', () => connect(false));
+$('btnConnectAny').addEventListener('click', () => connect(true));
+$('btnDisconnect').addEventListener('click', () => { liveOn = false; if (device && device.gatt.connected) device.gatt.disconnect(); });
+$('btnSend').addEventListener('click', async () => {
+  const t = $('rawCmd').value.trim(); if (!t || !writeChar) return;
+  const r = await cmd(t, 4000).catch(e => { log('err', e.message); });
+});
+$('btnSendHex').addEventListener('click', async () => {
+  const h = $('rawCmd').value.replace(/[^0-9a-f]/gi, ''); if (!h || !writeChar || h.length % 2) { log('err', 'Enter an even number of hex digits'); return; }
+  const bytes = new Uint8Array(h.match(/../g).map(x => parseInt(x, 16)));
+  log('tx', '(hex)', bytes);
+  await writeBytes(bytes).catch(e => log('err', e.message));
+});
+$('btnCopy').addEventListener('click', async () => {
+  const text = 'OBD2 app log, ' + new Date().toString() + '\n' + logLines.join('\n');
+  try { await navigator.clipboard.writeText(text); log('sys', 'Log copied'); }
+  catch (_) { const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove(); log('sys', 'Log copied'); }
+});
+$('btnClearLog').addEventListener('click', () => { logLines = []; $('log').innerHTML = ''; });
+$('btnProbe').addEventListener('click', async () => {
+  if (!writeChar) return;
+  log('sys', 'Probing: ELM327 commands, then waiting for anything the dongle sends on its own…');
+  for (const c of ['ATZ', 'ATI', 'AT@1', 'STI', 'ATRV', '0100']) await cmd(c, 2500);
+  log('sys', 'Done. If nothing came back, leave this tab open for 30 s with the engine running and copy the log.');
+});
+</script>
+</body>
+</html>
